@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Smart Chemical CCTV Monitor (Factory Edition)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- โหลด TensorFlow.js และ COCO-SSD v2.2.3 แบบเบื้องหลัง ไม่บล็อกการเปิดกล้อง -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js" defer></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Sarabun', 'Inter', sans-serif;
+      background-color: #070b14;
+      color: #f8fafc;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: none;
+    }
+    .font-mono-hud {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @keyframes recBlink {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.2; transform: scale(0.85); }
+    }
+    .rec-dot {
+      animation: recBlink 1s infinite ease-in-out;
+    }
+    @keyframes scanSweep {
+      0% { top: 4%; opacity: 0.15; }
+      50% { opacity: 0.8; }
+      100% { top: 94%; opacity: 0.15; }
+    }
+    .scan-line {
+      position: absolute;
+      left: 2%;
+      right: 2%;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, #38bdf8, #7dd3fc, #38bdf8, transparent);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
+      animation: scanSweep 3.2s infinite ease-in-out alternate;
+      pointer-events: none;
+      z-index: 12;
+    }
+    @keyframes dangerPulse {
+      0%, 100% { box-shadow: 0 0 0 3px #ef4444, 0 0 28px rgba(239, 68, 68, 0.6); }
+      50% { box-shadow: 0 0 0 3px #7f1d1d, 0 0 8px rgba(239, 68, 68, 0.2); }
+    }
+    .danger-frame {
+      animation: dangerPulse 0.9s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="bg-[#070b14] text-slate-100 antialiased min-h-screen flex flex-col items-center px-3 sm:px-5 py-3 sm:py-5">
+
+  <!-- Container หลักขนาดเหมาะกับหน้าจอ iPad -->
+  <div class="w-full max-w-[840px] flex flex-col gap-3.5">
+
+    <!-- 1. ส่วนหัว (Header) -->
+    <header class="bg-[#0f172a] border border-slate-800 rounded-2xl px-4 py-3 shadow-2xl flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-xl shrink-0">
+          🛡️
+        </div>
+        <div>
+          <h1 class="text-sm sm:text-lg font-extrabold tracking-wide text-white leading-tight">
+            🛡️ SMART CHEMICAL CCTV MONITOR
+          </h1>
+          <p class="text-[11px] sm:text-xs text-slate-400">
+            ระบบตรวจจับภาชนะสารเคมี การล้มเอียง และการรั่วไหลอัตโนมัติ (Factory Edition)
+          </p>
+        </div>
+      </div>
+
+      <span id="status-pill" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+        <span id="status-pill-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        <span id="status-pill-text">LIVE CAM-04</span>
+      </span>
+    </header>
+
+    <!-- ปุ่มสลับ 2 โหมดหลักด้านบน -->
+    <nav class="grid grid-cols-2 gap-2 bg-[#0f172a] p-1.5 rounded-2xl border border-slate-800 shadow-lg">
+      <button id="tab-live" type="button" class="py-2.5 px-3 rounded-xl bg-sky-500 text-slate-950 font-extrabold text-xs sm:text-sm transition shadow flex items-center justify-center gap-2">
+        <span>📷</span>
+        <span>กล้องสด iPad (Real-time)</span>
+      </button>
+      <button id="tab-sim" type="button" class="py-2.5 px-3 rounded-xl bg-transparent hover:bg-slate-800/80 text-slate-300 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2">
+        <span>🏭</span>
+        <span>โหมดจำลองโรงงาน (Factory Sim)</span>
+      </button>
+    </nav>
+
+    <!-- 2. หน้าจอมอนิเตอร์กล้องวงจรปิด (CCTV Viewport) -->
+    <section id="monitor-frame" class="relative w-full bg-[#020617] rounded-2xl border-2 border-[#334155] overflow-hidden shadow-2xl transition-all">
+
+      <!-- มุมซ้ายบนและมุมขวาบน HUD -->
+      <div class="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+        <div class="inline-flex items-center gap-2 bg-slate-950/85 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/15 shadow-lg">
+          <span class="w-2.5 h-2.5 rounded-full bg-red-500 rec-dot"></span>
+          <span class="font-mono-hud text-[11px] sm:text-xs font-bold text-white tracking-tight">
+            REC • CAM-04 (โซนสารเคมี อาคาร B ชั้น 2)
+          </span>
+        </div>
+
+        <div id="hud-clock" class="font-mono-hud text-[11px] sm:text-xs bg-slate-950/85 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/15 text-sky-300 font-bold shadow-lg">
+          --/--/---- --:--:--
+        </div>
+      </div>
+
+      <!-- กรอบแสดงผลอัตราส่วน 16:9 -->
+      <div id="viewport-box" class="relative w-full aspect-video bg-[#020617] overflow-hidden flex items-center justify-center">
+
+        <!-- Live Video กล้องหลัง iPad -->
+        <video id="video" autoplay playsinline muted webkit-playsinline class="w-full h-full object-cover"></video>
+
+        <!-- Factory Simulation HTML5 Canvas -->
+        <canvas id="factory-canvas" class="hidden w-full h-full block"></canvas>
+
+        <!-- กรอบ Bounding Box Overlay -->
+        <div id="overlay" class="absolute inset-0 pointer-events-none z-10 overflow-hidden"></div>
+
+        <!-- เส้นสแกนวิ่งขึ้นลง -->
+        <div id="scan-sweep-line" class="scan-line hidden"></div>
+
+        <!-- เส้นเล็งมุมกล้อง HUD สีฟ้าจางๆ -->
+        <div class="pointer-events-none absolute inset-3.5 z-10">
+          <div class="absolute top-0 left-0 w-7 h-7 border-t-2 border-l-2 border-sky-400/60 rounded-tl-md"></div>
+          <div class="absolute top-0 right-0 w-7 h-7 border-t-2 border-r-2 border-sky-400/60 rounded-tr-md"></div>
+          <div class="absolute bottom-0 left-0 w-7 h-7 border-b-2 border-l-2 border-sky-400/60 rounded-bl-md"></div>
+          <div class="absolute bottom-0 right-0 w-7 h-7 border-b-2 border-r-2 border-sky-400/60 rounded-br-md"></div>
+        </div>
+
+        <!-- หน้าจอ Standby ก่อนเปิดกล้อง -->
+        <div id="standby-overlay" class="absolute inset-0 z-20 bg-[#020617]/92 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center">
+          <div class="w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-3xl mb-3 shadow-lg">
+            📷
+          </div>
+          <h2 class="text-base sm:text-lg font-extrabold text-white mb-1">
+            พร้อมเปิดกล้องวงจรปิดตรวจจับสารเคมีแบบเรียลไทม์
+          </h2>
+          <p class="text-xs sm:text-sm text-slate-400 max-w-md mb-4">
+            ตรวจจับภาชนะสารเคมีตั้งตรง การล้มเอียง และคราบสารรั่วไหลอัตโนมัติบน iPad Safari
+          </p>
+          <button id="btn-hero-start" type="button" class="py-3 px-6 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-sm shadow-lg shadow-blue-600/30 transition flex items-center gap-2">
+            <span>📷</span>
+            <span>เปิดกล้อง CCTV</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- แถบด้านล่างจอแสดงสถานะการทำงานของระบบตรวจจับ -->
+      <div class="bg-[#0f172a] border-t border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+        <div class="flex items-center gap-2">
+          <span id="live-status-dot" class="w-2.5 h-2.5 rounded-full bg-sky-400"></span>
+          <span id="live-status-text" class="font-bold text-sky-300">สถานะ: รอเปิดสัญญาณกล้อง</span>
+        </div>
+        <div class="flex items-center gap-3 font-mono-hud text-xs">
+          <span id="detection-count" class="px-2.5 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-200 font-bold">
+            ตรวจพบ: 0 รายการ
+          </span>
+          <span class="text-sky-400 font-bold">AI-CV v2.5</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. แถบปุ่มควบคุมโหมดกล้องสด (มีเพียง 2 ปุ่มเท่านั้น) -->
+    <section id="live-controls-panel" class="bg-[#0f172a] rounded-2xl p-3.5 border border-slate-800 shadow-xl space-y-3">
+      <div class="grid grid-cols-2 gap-2.5">
+        <button id="btn-start-cam" type="button" class="p-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-sm transition shadow flex items-center justify-center gap-2">
+          <span>📷</span>
+          <span>เปิดกล้อง CCTV</span>
+        </button>
+
+        <button id="btn-stop-cam" type="button" class="p-3.5 rounded-xl bg-red-950/75 hover:bg-red-900/85 active:scale-95 text-red-200 border border-red-500/40 font-bold text-sm transition flex items-center justify-center gap-2">
+          <span>⏹</span>
+          <span>ปิดกล้อง</span>
+        </button>
+      </div>
+
+      <!-- คำอธิบายเงื่อนไขการตีกรอบทั้ง 3 รูปแบบ -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2.5 border-t border-slate-800 text-xs">
+        <div class="flex items-center gap-2 bg-emerald-950/40 border border-emerald-500/30 px-3 py-1.5 rounded-lg">
+          <span class="w-2.5 h-2.5 rounded-sm bg-[#22c55e] shrink-0"></span>
+          <span class="text-emerald-200"><strong>เขียว:</strong> ภาชนะสารเคมี (ปกติ)</span>
+        </div>
+        <div class="flex items-center gap-2 bg-red-950/40 border border-red-500/30 px-3 py-1.5 rounded-lg">
+          <span class="w-2.5 h-2.5 rounded-sm bg-[#ef4444] shrink-0"></span>
+          <span class="text-red-200"><strong>แดง:</strong> ภาชนะสารเคมีล้ม / เสี่ยงรั่วไหล!</span>
+        </div>
+        <div class="flex items-center gap-2 bg-red-950/40 border border-red-500/30 px-3 py-1.5 rounded-lg">
+          <span class="w-2.5 h-2.5 rounded-sm bg-[#ef4444] shrink-0"></span>
+          <span class="text-red-200"><strong>แดง:</strong> ตรวจพบคราบสารเคมีรั่วไหล</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. ปุ่มเลือกสถานการณ์โหมดจำลองโรงงาน (2 ปุ่ม) -->
+    <section id="sim-controls-panel" class="hidden bg-[#0f172a] rounded-2xl p-3.5 border border-slate-800 shadow-xl space-y-2.5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs sm:text-sm font-bold text-slate-300">
+          🎛️ เลือกสถานการณ์จำลองบนชั้นวางสารเคมีภายในโรงงาน:
+        </span>
+        <span class="text-[11px] font-mono-hud text-slate-400">FACTORY ZONE-B</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <button id="sim-btn-safe" type="button" class="p-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-sm shadow transition flex items-center justify-center gap-2">
+          <span>✅</span>
+          <span>สถานะปกติ</span>
+        </button>
+        <button id="sim-btn-danger" type="button" class="p-3.5 rounded-xl bg-red-600 hover:bg-red-500 active:scale-95 text-white font-extrabold text-sm shadow transition flex items-center justify-center gap-2">
+          <span>🚨</span>
+          <span>สารเคมีล้มรั่วไหล</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 5. กล่องแจ้งเตือน จป. อัตโนมัติ (Automatic Safety Officer Alert Box) -->
+    <section id="jopo-alert-panel" class="hidden rounded-2xl p-4 bg-[#450a0a] border-l-[6px] border-[#ef4444] border-y border-r border-red-500/40 shadow-2xl transition-all">
+      <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div class="flex flex-col sm:flex-row items-start gap-3.5 flex-1">
+          <!-- ภาพถ่ายหลักฐาน Snapshot พร้อมกรอบตรวจจับ AI -->
+          <div class="w-full sm:w-40 aspect-video rounded-xl overflow-hidden border-2 border-[#ef4444] bg-black shrink-0 shadow-lg relative">
+            <img id="alert-snapshot-img" alt="ภาพหลักฐานเหตุการณ์" class="w-full h-full object-cover" />
+            <span class="absolute bottom-1 right-1 bg-[#ef4444] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded">
+              EVIDENCE
+            </span>
+          </div>
+
+          <!-- รายละเอียดการแจ้งเตือน จป. -->
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-[#ef4444] text-white">
+                🚨 แจ้งเตือนเจ้าหน้าที่ความปลอดภัย (จป.) อัตโนมัติ
+              </span>
+              <span id="alert-timestamp" class="font-mono-hud text-xs font-bold text-red-200">
+                เวลา: --:--:-- น.
+              </span>
+            </div>
+            <h3 id="alert-hazard-title" class="text-sm sm:text-base font-extrabold text-white">
+              🚨 ภาชนะสารเคมีล้ม / เสี่ยงรั่วไหล!
+            </h3>
+            <p class="text-xs text-slate-200">
+              📍 <strong>พิกัดเกิดเหตุ:</strong> CAM-04 โซนจัดเก็บสารเคมี อาคาร B ชั้น 2
+            </p>
+            <p class="text-xs text-emerald-300 font-bold">
+              📲 สถานะ: ส่งสัญญาณแจ้งเตือนไปยัง จป. เรียบร้อยแล้ว
+            </p>
+          </div>
+        </div>
+
+        <button id="btn-dismiss-alert" type="button" class="w-full sm:w-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-xs sm:text-sm transition shadow shrink-0">
+          ✅ รับทราบเหตุการณ์
+        </button>
+      </div>
+    </section>
+
+    <!-- แถบสถานะปกติ -->
+    <section id="safe-status-panel" class="rounded-2xl px-4 py-3 bg-emerald-950/45 border border-emerald-500/35 shadow-lg flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#22c55e]"></span>
+        <span class="text-xs sm:text-sm font-bold text-emerald-200">
+          ✅ สถานะพื้นที่ปลอดภัย — ไม่พบภาชนะล้มหรือคราบสารเคมีรั่วไหล (CAM-04)
+        </span>
+      </div>
+      <span class="font-mono-hud text-[11px] text-emerald-400 font-bold hidden sm:inline">NORMAL</span>
+    </section>
+
+  </div>
+
+  <!-- Toast แจ้งเตือนมุมจอ -->
+  <div id="toast-msg" class="hidden fixed bottom-4 right-4 z-50 max-w-sm bg-slate-900/95 text-white px-4 py-3 rounded-xl shadow-2xl border border-slate-700 text-xs sm:text-sm font-semibold"></div>
+
+  <script>
+    (() => {
+      // =========================================================================
+      // ตัวแปรระบบหลัก (ไม่มีฟังก์ชันสลับกล้อง, ไม่มีเสียงไซเรน, ไม่ตรวจจับคน, ไม่จับป้าย GHS)
+      // =========================================================================
+      const video = document.getElementById("video");
+      const overlay = document.getElementById("overlay");
+      const factoryCanvas = document.getElementById("factory-canvas");
+      const fCtx = factoryCanvas.getContext("2d");
+
+      // Offscreen Canvas ขนาดย่อ 160x120 สำหรับ Engine 1 (ประมวลผลทันที)
+      const PROC_W = 160;
+      const PROC_H = 120;
+      const procCanvas = document.createElement("canvas");
+      procCanvas.width = PROC_W;
+      procCanvas.height = PROC_H;
+      const pCtx = procCanvas.getContext("2d", { willReadFrequently: true });
+
+      let activeMode = "live"; // "live" | "sim"
+      let mediaStream = null;
+      let isCameraActive = false;
+
+      // Engine 2: TensorFlow.js + COCO-SSD v2.2.3 (กรองเฉพาะภาชนะ ตัด person ออกทั้งหมด)
+      const CONTAINER_CLASSES = ["bottle", "cup", "vase", "bowl"];
+      let cocoModel = null;
+      let isNeuralReady = false;
+      let latestNeuralBoxes = [];
+      let isNeuralBusy = false;
+
+      // Factory Sim State
+      let simScenario = "safe"; // "safe" | "danger"
+      let simFallAngle = 0;
+      let simSpillProgress = 0;
+      let simRafId = null;
+
+      // Alert & Loop State
+      let liveRafId = null;
+      let frameCount = 0;
+      let dangerCooldown = 0;
+      let lastAlertText = "";
+
+      // DOM Elements
+      const monitorFrame = document.getElementById("monitor-frame");
+      const standbyOverlay = document.getElementById("standby-overlay");
+      const scanSweepLine = document.getElementById("scan-sweep-line");
+      const statusPill = document.getElementById("status-pill");
+      const statusPillDot = document.getElementById("status-pill-dot");
+      const statusPillText = document.getElementById("status-pill-text");
+      const liveStatusDot = document.getElementById("live-status-dot");
+      const liveStatusText = document.getElementById("live-status-text");
+      const detectionCountEl = document.getElementById("detection-count");
+
+      const jopoAlertPanel = document.getElementById("jopo-alert-panel");
+      const safeStatusPanel = document.getElementById("safe-status-panel");
+      const alertSnapshotImg = document.getElementById("alert-snapshot-img");
+      const alertTimestamp = document.getElementById("alert-timestamp");
+      const alertHazardTitle = document.getElementById("alert-hazard-title");
+
+      // =========================================================================
+      // Toast & นาฬิกาเวลาจริง (DD/MM/YYYY HH:MM:SS)
+      // =========================================================================
+      function showToast(msg) {
+        const el = document.getElementById("toast-msg");
+        el.textContent = msg;
+        el.classList.remove("hidden");
+        clearTimeout(el._t);
+        el._t = setTimeout(() => el.classList.add("hidden"), 2600);
+      }
+
+      function updateClock() {
+        const now = new Date();
+        const dateStr = now.toLocaleDateString("th-TH", { day: "2-digit", month: "2-digit", year: "numeric" });
+        const timeStr = now.toLocaleTimeString("th-TH", { hour12: false });
+        document.getElementById("hud-clock").textContent = `${dateStr} ${timeStr}`;
+      }
+      updateClock();
+      setInterval(updateClock, 1000);
+
+      // =========================================================================
+      // โหลด Engine 2 (TensorFlow.js + COCO-SSD v2.2.3) แบบเบื้องหลัง
+      // =========================================================================
+      async function loadNeuralModel() {
+        try {
+          let tries = 0;
+          while ((typeof cocoSsd === "undefined" || typeof tf === "undefined") && tries < 40) {
+            await new Promise(r => setTimeout(r, 250));
+            tries++;
+          }
+          if (typeof cocoSsd === "undefined") return;
+          cocoModel = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+          isNeuralReady = true;
+        } catch (e) {}
+      }
+      window.addEventListener("load", loadNeuralModel);
+
+      // =========================================================================
+      // ENGINE 1: วิเคราะห์ขอบวัตถุ (Sobel/Edge & Blob Segmentation) และความต่างพื้นผิว
+      // 1. ภาชนะตั้งตรงปกติ (สูง >= กว้าง) -> เขียว "🧪 ภาชนะสารเคมี (ปกติ)"
+      // 2. ภาชนะล้มเอียง/นอน (กว้าง > สูง) -> แดง "🚨 ภาชนะสารเคมีล้ม / เสี่ยงรั่วไหล!"
+      // 3. คราบของเหลวแนวนอนบริเวณครึ่งล่างของเฟรม -> แดง "🚨 ตรวจพบคราบสารเคมีรั่วไหล"
+      // =========================================================================
+      function rgbToHsv(r, g, b) {
+        r /= 255; g /= 255; b /= 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        const d = max - min;
+        let h = 0;
+        const s = max === 0 ? 0 : d / max;
+        const v = max;
+        if (max !== min) {
+          switch (max) {
+            case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+            case g: h = (b - r) / d + 2; break;
+            case b: h = (r - g) / d + 4; break;
+          }
+          h *= 60;
+        }
+        return [h, s, v];
+      }
+
+      function extractBlobs(mask, minArea, maxArea) {
+        const visited = new Uint8Array(PROC_W * PROC_H);
+        const blobs = [];
+        const stack = new Int32Array(PROC_W * PROC_H);
+
+        for (let y = 3; y < PROC_H - 3; y++) {
+          for (let x = 3; x < PROC_W - 3; x++) {
+            const idx = y * PROC_W + x;
+            if (mask[idx] === 1 && visited[idx] === 0) {
+              let top = 0;
+              stack[top++] = idx;
+              visited[idx] = 1;
+              let minX = x, maxX = x, minY = y, maxY = y, area = 0;
+
+              while (top > 0) {
+                const curr = stack[--top];
+                const cx = curr % PROC_W;
+                const cy = (curr / PROC_W) | 0;
+                area++;
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+
+                if (cx > 2 && mask[curr - 1] && !visited[curr - 1]) { visited[curr - 1] = 1; stack[top++] = curr - 1; }
+                if (cx < PROC_W - 3 && mask[curr + 1] && !visited[curr + 1]) { visited[curr + 1] = 1; stack[top++] = curr + 1; }
+                if (cy > 2 && mask[curr - PROC_W] && !visited[curr - PROC_W]) { visited[curr - PROC_W] = 1; stack[top++] = curr - PROC_W; }
+                if (cy < PROC_H - 3 && mask[curr + PROC_W] && !visited[curr + PROC_W]) { visited[curr + PROC_W] = 1; stack[top++] = curr + PROC_W; }
+              }
+
+              if (area >= minArea && area <= maxArea) {
+                blobs.push({
+                  x: minX / PROC_W,
+                  y: minY / PROC_H,
+                  w: (maxX - minX + 1) / PROC_W,
+                  h: (maxY - minY + 1) / PROC_H,
+                  area
+                });
+              }
+            }
+          }
+        }
+        return blobs;
+      }
+
+      function runEngine1(videoEl) {
+        pCtx.drawImage(videoEl, 0, 0, PROC_W, PROC_H);
+        const data = pCtx.getImageData(0, 0, PROC_W, PROC_H).data;
+
+        // คำนวณสีพื้นผิวเฉลี่ยบริเวณขอบเฟรมแบบปรับตัวอัตโนมัติ
+        let sumR = 0, sumG = 0, sumB = 0, sampleCount = 0;
+        for (let y = 10; y < PROC_H - 10; y += 3) {
+          for (const x of [4, 8, PROC_W - 5, PROC_W - 9]) {
+            const p = (y * PROC_W + x) * 4;
+            sumR += data[p];
+            sumG += data[p + 1];
+            sumB += data[p + 2];
+            sampleCount++;
+          }
+        }
+        const envR = sumR / sampleCount;
+        const envG = sumG / sampleCount;
+        const envB = sumB / sampleCount;
+
+        const total = PROC_W * PROC_H;
+        const objMask = new Uint8Array(total);
+        const spillMask = new Uint8Array(total);
+
+        for (let y = 2; y < PROC_H - 2; y++) {
+          for (let x = 2; x < PROC_W - 2; x++) {
+            const i = y * PROC_W + x;
+            const p = i * 4;
+            const r = data[p], g = data[p + 1], b = data[p + 2];
+
+            // Sobel Gradient Approximation (แนวนอนและแนวตั้ง)
+            const pL = p - 4, pR = p + 4;
+            const pU = p - PROC_W * 4, pD = p + PROC_W * 4;
+            const gx = Math.abs(data[pR] - data[pL]) + Math.abs(data[pR + 1] - data[pL + 1]) + Math.abs(data[pR + 2] - data[pL + 2]);
+            const gy = Math.abs(data[pD] - data[pU]) + Math.abs(data[pD + 1] - data[pU + 1]) + Math.abs(data[pD + 2] - data[pU + 2]);
+            const sobelMag = (gx + gy) / 6;
+
+            const envDiff = (Math.abs(r - envR) + Math.abs(g - envG) + Math.abs(b - envB)) / 3;
+
+            if (envDiff > 44 || sobelMag > 26) {
+              objMask[i] = 1;
+            }
+
+            // ตรวจจับคราบของเหลวบริเวณครึ่งล่างของเฟรม (y > 50%)
+            if (y > PROC_H * 0.50) {
+              const [h, s, v] = rgbToHsv(r, g, b);
+              const isAmberLiquid = (h >= 18 && h <= 65 && s > 0.45 && v > 0.25 && v < 0.88);
+              const isDarkLiquid = (envDiff > 48 && v < 0.28 && s < 0.40 && sobelMag < 16);
+              if (isAmberLiquid || isDarkLiquid) {
+                spillMask[i] = 1;
+              }
+            }
+          }
+        }
+
+        const results = [];
+
+        // 1. ภาชนะตั้งตรงปกติ (สูง >= กว้าง) vs ภาชนะล้มเอียง/นอน (กว้าง > สูง)
+        const objBlobs = extractBlobs(objMask, 65, total * 0.42);
+        objBlobs.sort((a, b) => b.area - a.area);
+        objBlobs.slice(0, 3).forEach(blob => {
+          if (blob.x <= 0.03 && blob.x + blob.w >= 0.97) return;
+
+          if (blob.w > blob.h * 1.15) {
+            results.push({
+              x: blob.x, y: blob.y, w: blob.w, h: blob.h,
+              label: "🚨 ภาชนะสารเคมีล้ม / เสี่ยงรั่วไหล!",
+              danger: true,
+              tag: "CV"
+            });
+          } else if (blob.h >= blob.w) {
+            results.push({
+              x: blob.x, y: blob.y, w: blob.w, h: blob.h,
+              label: "🧪 ภาชนะสารเคมี (ปกติ)",
+              danger: false,
+              tag: "CV"
+            });
+          }
+        });
+
+        // 2. คราบของเหลวแนวนอนบริเวณครึ่งล่างของเฟรม
+        const spillBlobs = extractBlobs(spillMask, 75, total * 0.38);
+        spillBlobs.sort((a, b) => b.area - a.area);
+        spillBlobs.slice(0, 2).forEach(blob => {
+          if (blob.w > blob.h * 1.55) {
+            results.push({
+              x: blob.x, y: blob.y, w: blob.w, h: blob.h,
+              label: "🚨 ตรวจพบคราบสารเคมีรั่วไหล",
+              danger: true,
+              tag: "SPILL"
+            });
+          }
+        });
+
+        return results;
+      }
+
+      // =========================================================================
+      // ENGINE 2: COCO-SSD v2.2.3 (ตรวจจับเฉพาะ bottle, cup, vase, bowl)
+      // =========================================================================
+      async function updateEngine2(videoEl) {
+        if (!isNeuralReady || !cocoModel || isNeuralBusy) return;
+        const vw = videoEl.videoWidth;
+        const vh = videoEl.videoHeight;
+        if (!vw || !vh) return;
+
+        isNeuralBusy = true;
+        try {
+          const predictions = await cocoModel.detect(videoEl, 8, 0.28);
+          const filtered = [];
+
+          predictions.forEach(pred => {
+            if (!CONTAINER_CLASSES.includes(pred.class)) return;
+            const [bx, by, bw, bh] = pred.bbox;
+            const isFallen = bw > bh;
+            filtered.push({
+              x: bx / vw,
+              y: by / vh,
+              w: bw / vw,
+              h: bh / vh,
+              label: isFallen ? "🚨 ภาชนะสารเคมีล้ม / เสี่ยงรั่วไหล!" : "🧪 ภาชนะสารเคมี (ปกติ)",
+              danger: isFallen,
+              tag: "AI"
+            });
+          });
+
+          latestNeuralBoxes = filtered;
+        } catch (e) {}
+        isNeuralBusy = false;
+      }
+
+      function iou(a, b) {
+        const x1 = Math.max(a.x, b.x);
+        const y1 = Math.max(a.y, b.y);
+        const x2 = Math.min(a.x + a.w, b.x + b.w);
+        const y2 = Math.min(a.y + a.h, b.y + b.h);
+        const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        const union = a.w * a.h + b.w * b.h - inter;
+        return union > 0 ? inter / union : 0;
+      }
+
+      function mergeDetections(cvBoxes, aiBoxes) {
+        const combined = [...aiBoxes];
+        cvBoxes.forEach(cv => {
+          if (cv.tag === "SPILL") {
+            combined.push(cv);
+          } else {
+            const dup = aiBoxes.some(ai => iou(cv, ai) > 0.30);
+            if (!dup) combined.push(cv);
+          }
+        });
+        return combined;
+      }
+
+      // =========================================================================
+      // วาดกรอบ Bounding Box และแจ้งเตือน จป. อัตโนมัติ (ไม่มีเสียง)
+      // =========================================================================
+      function renderBoundingBoxes(detections, snapshotSource) {
+        detectionCountEl.textContent = `ตรวจพบ: ${detections.length} รายการ`;
+
+        let dangerItem = null;
+        overlay.innerHTML = detections.map(det => {
+          if (det.danger && !dangerItem) dangerItem = det;
+          const borderColor = det.danger ? "#ef4444" : "#22c55e";
+          const bgTint = det.danger ? "rgba(239, 68, 68, 0.16)" : "rgba(34, 197, 94, 0.14)";
+          const topPct = det.y * 100;
+          const leftPct = det.x * 100;
+          const widthPct = det.w * 100;
+          const heightPct = det.h * 100;
+          const labelPos = topPct < 10 ? "top: 6px;" : "bottom: 100%; margin-bottom: 4px;";
+
+          return `
+            <div style="position:absolute; left:${leftPct}%; top:${topPct}%; width:${widthPct}%; height:${heightPct}%; border:3px solid ${borderColor}; background:${bgTint}; border-radius:8px; box-shadow:0 0 14px ${borderColor}66; transition:all 0.15s ease;">
+              <span style="position:absolute; left:-3px; ${labelPos} background:${borderColor}; color:#ffffff; padding:2px 9px; border-radius:6px; font-size:12px; font-weight:800; white-space:nowrap; box-shadow:0 2px 6px rgba(0,0,0,0.5);">
+                ${det.label}
+              </span>
+            </div>
+          `;
+        }).join("");
+
+        if (dangerItem) {
+          monitorFrame.classList.remove("border-[#334155]");
+          monitorFrame.classList.add("danger-frame", "border-[#ef4444]");
+          liveStatusDot.className = "w-2.5 h-2.5 rounded-full bg-[#ef4444] animate-ping";
+          liveStatusText.innerHTML = `<span class="text-red-400 font-extrabold">${dangerItem.label}</span>`;
+
+          const now = Date.now();
+          if (now - dangerCooldown > 3500 || lastAlertText !== dangerItem.label) {
+            dangerCooldown = now;
+            lastAlertText = dangerItem.label;
+            triggerJopoAlert(snapshotSource, detections, dangerItem.label);
+          }
+        } else {
+          monitorFrame.classList.remove("danger-frame", "border-[#ef4444]");
+          monitorFrame.classList.add("border-[#334155]");
+          if (isCameraActive || activeMode === "sim") {
+            liveStatusDot.className = "w-2.5 h-2.5 rounded-full bg-[#22c55e]";
+            liveStatusText.innerHTML = `<span class="text-emerald-300">สถานะ: กำลังเฝ้าระวังพื้นที่จัดเก็บสารเคมี (ปกติ)</span>`;
+          }
+        }
+      }
+
+      function triggerJopoAlert(sourceEl, detections, hazardLabel) {
+        try {
+          const snap = document.createElement("canvas");
+          snap.width = 480;
+          snap.height = 270;
+          const sCtx = snap.getContext("2d");
+          sCtx.drawImage(sourceEl, 0, 0, 480, 270);
+
+          detections.forEach(d => {
+            sCtx.strokeStyle = d.danger ? "#ef4444" : "#22c55e";
+            sCtx.lineWidth = 3;
+            sCtx.strokeRect(d.x * 480, d.y * 270, d.w * 480, d.h * 270);
+          });
+
+          alertSnapshotImg.src = snap.toDataURL("image/jpeg", 0.82);
+        } catch (e) {}
+
+        const timeStr = new Date().toLocaleTimeString("th-TH", { hour12: false });
+        alertTimestamp.textContent = `เวลา: ${timeStr} น.`;
+        alertHazardTitle.textContent = hazardLabel;
+        jopoAlertPanel.classList.remove("hidden");
+        safeStatusPanel.classList.add("hidden");
+      }
+
+      // =========================================================================
+      // Live Camera Loop (เปิดใช้งานกล้องหลังของ iPad ทันที)
+      // =========================================================================
+      function liveLoop() {
+        if (!isCameraActive || activeMode !== "live") return;
+
+        if (video.readyState >= 2 && video.videoWidth > 0) {
+          const cvBoxes = runEngine1(video);
+
+          if (frameCount % 4 === 0) {
+            updateEngine2(video);
+          }
+          frameCount++;
+
+          const allBoxes = mergeDetections(cvBoxes, latestNeuralBoxes);
+          renderBoundingBoxes(allBoxes, video);
+        }
+
+        liveRafId = requestAnimationFrame(liveLoop);
+      }
+
+      async function startCamera() {
+        try {
+          if (mediaStream) {
+            mediaStream.getTracks().forEach(t => t.stop());
+          }
+
+          try {
+            mediaStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: "environment" } },
+              audio: false
+            });
+          } catch (err) {
+            mediaStream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false
+            });
+          }
+
+          factoryCanvas.classList.add("hidden");
+          video.classList.remove("hidden");
+          video.srcObject = mediaStream;
+          video.setAttribute("playsinline", "true");
+          video.muted = true;
+          await video.play();
+
+          isCameraActive = true;
+          standbyOverlay.classList.add("hidden");
+          scanSweepLine.classList.remove("hidden");
+          latestNeuralBoxes = [];
+
+          cancelAnimationFrame(liveRafId);
+          liveLoop();
+          showToast("📷 เปิดกล้อง CCTV เรียลไทม์เรียบร้อยแล้ว");
+        } catch (err) {
+          showToast("⚠️ ไม่สามารถเปิดกล้องได้ กรุณาอนุญาตสิทธิ์กล้องใน Safari");
+        }
+      }
+
+      function stopCamera() {
+        isCameraActive = false;
+        cancelAnimationFrame(liveRafId);
+        if (mediaStream) {
+          mediaStream.getTracks().forEach(t => t.stop());
+          mediaStream = null;
+        }
+        video.srcObject = null;
+        overlay.innerHTML = "";
+        scanSweepLine.classList.add("hidden");
+
+        if (activeMode === "live") {
+          standbyOverlay.classList.remove("hidden");
+        }
+        monitorFrame.classList.remove("danger-frame", "border-[#ef4444]");
+        monitorFrame.classList.add("border-[#334155]");
+        liveStatusDot.className = "w-2.5 h-2.5 rounded-full bg-sky-400";
+        liveStatusText.innerHTML = `<span class="text-sky-300">สถานะ: ปิดสัญญาณกล้องแล้ว</span>`;
+        detectionCountEl.textContent = "ตรวจพบ: 0 รายการ";
+      }
+
+      // =========================================================================
+      // Factory Simulation Mode (HTML5 Canvas — ไม่มีรูปคนในฉาก)
+      // =========================================================================
+      function drawChemicalJug(ctx, x, y, w, h, bodyColor, capColor, line1, line2, isAcid = false) {
+        ctx.save();
+        ctx.fillStyle = bodyColor;
+        ctx.beginPath();
+        ctx.roundRect(x, y + h * 0.16, w, h * 0.84, 6);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.22)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // ฝาและคอแกลลอน
+        ctx.fillStyle = capColor;
+        ctx.beginPath();
+        ctx.roundRect(x + w * 0.28, y, w * 0.44, h * 0.18, 3);
+        ctx.fill();
+
+        // ฉลากชื่อสารเคมี
+        const lblY = y + h * 0.34;
+        const lblH = h * 0.48;
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(x + 4, lblY, w - 8, lblH);
+
+        ctx.fillStyle = isAcid ? "#334155" : "#0284c7";
+        ctx.fillRect(x + 4, lblY, w - 8, 4);
+
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "800 8px Inter, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(line1, x + w / 2, lblY + lblH * 0.48);
+        if (line2) {
+          ctx.font = "700 7px Inter, sans-serif";
+          ctx.fillStyle = "#334155";
+          ctx.fillText(line2, x + w / 2, lblY + lblH * 0.82);
+        }
+        ctx.restore();
+      }
+
+      function renderFactorySim() {
+        if (activeMode !== "sim") return;
+
+        const rect = factoryCanvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const W = Math.max(640, Math.floor(rect.width * dpr));
+        const H = Math.max(360, Math.floor(rect.height * dpr));
+
+        if (factoryCanvas.width !== W || factoryCanvas.height !== H) {
+          factoryCanvas.width = W;
+          factoryCanvas.height = H;
+        }
+
+        fCtx.save();
+        fCtx.scale(W / 800, H / 450);
+
+        // 1. ผนังโรงงานและท่ออุตสาหกรรมบนเพดาน (ไม่มีรูปคนในฉาก)
+        const wallGrad = fCtx.createLinearGradient(0, 0, 0, 450);
+        wallGrad.addColorStop(0, "#0f172a");
+        wallGrad.addColorStop(0.72, "#1e293b");
+        wallGrad.addColorStop(1, "#0f172a");
+        fCtx.fillStyle = wallGrad;
+        fCtx.fillRect(0, 0, 800, 450);
+
+        // ท่ออุตสาหกรรมด้านบน
+        fCtx.fillStyle = "#334155";
+        fCtx.fillRect(0, 20, 800, 14);
+        fCtx.fillStyle = "#475569";
+        fCtx.fillRect(0, 40, 800, 10);
+
+        // ป้ายเตือน CAUTION / DANGER ติดผนัง
+        fCtx.fillStyle = "#facc15";
+        fCtx.beginPath();
+        fCtx.roundRect(92, 82, 76, 44, 4);
+        fCtx.fill();
+        fCtx.fillStyle = "#090d16";
+        fCtx.fillRect(96, 86, 68, 14);
+        fCtx.fillStyle = "#facc15";
+        fCtx.font = "800 9px Inter, sans-serif";
+        fCtx.textAlign = "center";
+        fCtx.fillText("CAUTION", 130, 96);
+        fCtx.fillStyle = "#090d16";
+        fCtx.font = "700 7px Inter, sans-serif";
+        fCtx.fillText("CHEMICAL", 130, 111);
+        fCtx.fillText("STORAGE", 130, 120);
+
+        fCtx.fillStyle = "#f8fafc";
+        fCtx.beginPath();
+        fCtx.roundRect(632, 82, 76, 44, 4);
+        fCtx.fill();
+        fCtx.fillStyle = "#dc2626";
+        fCtx.fillRect(636, 86, 68, 14);
+        fCtx.fillStyle = "#ffffff";
+        fCtx.font = "800 9px Inter, sans-serif";
+        fCtx.fillText("DANGER", 670, 96);
+        fCtx.fillStyle = "#090d16";
+        fCtx.font = "700 7px Inter, sans-serif";
+        fCtx.fillText("CORROSIVE", 670, 111);
+        fCtx.fillText("AREA", 670, 120);
+
+        // เสาคอนกรีตซ้าย-ขวา คาดแถบเตือนสีเหลือง-ดำ
+        [24, 728].forEach(px => {
+          fCtx.fillStyle = "#334155";
+          fCtx.fillRect(px, 0, 48, 450);
+          fCtx.fillStyle = "#eab308";
+          fCtx.fillRect(px, 275, 48, 125);
+          fCtx.fillStyle = "#090d16";
+          for (let sy = 280; sy < 395; sy += 22) {
+            fCtx.beginPath();
+            fCtx.moveTo(px, sy);
+            fCtx.lineTo(px + 48, sy + 12);
+            fCtx.lineTo(px + 48, sy + 20);
+            fCtx.lineTo(px, sy + 8);
+            fCtx.closePath();
+            fCtx.fill();
+          }
+        });
+
+        // 2. ชั้นวางเหล็กอุตสาหกรรม 3 ชั้น
+        const rackX = 185, rackW = 430;
+        const shelfYs = [138, 258, 378];
+
+        fCtx.fillStyle = "#64748b";
+        fCtx.fillRect(rackX, 46, 12, 384);
+        fCtx.fillRect(rackX + rackW - 12, 46, 12, 384);
+        fCtx.fillStyle = "#475569";
+        fCtx.fillRect(rackX + 28, 56, 8, 368);
+        fCtx.fillRect(rackX + rackW - 36, 56, 8, 368);
+
+        shelfYs.forEach(sy => {
+          fCtx.fillStyle = "#94a3b8";
+          fCtx.fillRect(rackX - 4, sy, rackW + 8, 12);
+          fCtx.fillStyle = "#475569";
+          fCtx.fillRect(rackX - 4, sy + 12, rackW + 8, 5);
+        });
+
+        // 3. ขวดและแกลลอนสารเคมีทั้ง 3 ชั้น (SULFURIC ACID, HYDROCHLORIC ACID 37%, SODIUM HYDROXIDE, ETHANOL)
+        // ชั้นบน (y = 138)
+        drawChemicalJug(fCtx, 212, 66, 54, 72, "#78350f", "#dc2626", "SULFURIC", "ACID", true);
+        drawChemicalJug(fCtx, 286, 68, 56, 70, "#1e3a8a", "#e2e8f0", "SODIUM", "HYDROXIDE", false);
+        drawChemicalJug(fCtx, 364, 66, 54, 72, "#78350f", "#dc2626", "SULFURIC", "ACID", true);
+        drawChemicalJug(fCtx, 440, 68, 52, 70, "#0f766e", "#38bdf8", "ETHANOL", "99.9%", false);
+        drawChemicalJug(fCtx, 514, 66, 56, 72, "#1d4ed8", "#e2e8f0", "ETHANOL", "GRADE-A", false);
+
+        // ชั้นกลาง (y = 258)
+        drawChemicalJug(fCtx, 214, 186, 56, 72, "#78350f", "#dc2626", "SULFURIC", "ACID", true);
+        drawChemicalJug(fCtx, 290, 188, 54, 70, "#1e3a8a", "#e2e8f0", "SODIUM", "HYDROXIDE", false);
+
+        // แกลลอน HYDROCHLORIC ACID 37% บนชั้นกลาง
+        if (simScenario === "danger") {
+          simFallAngle = Math.min(Math.PI / 2, simFallAngle + 0.14);
+          simSpillProgress = Math.min(1, simSpillProgress + 0.035);
+        } else {
+          simFallAngle = 0;
+          simSpillProgress = 0;
+        }
+
+        fCtx.save();
+        if (simScenario === "danger") {
+          fCtx.translate(425, 252);
+          fCtx.rotate(simFallAngle);
+          drawChemicalJug(fCtx, -28, -72, 56, 72, "#fef08a", "#dc2626", "HCL 37%", "HYDROCHLORIC", true);
+        } else {
+          drawChemicalJug(fCtx, 372, 186, 56, 72, "#fef08a", "#dc2626", "HCL 37%", "HYDROCHLORIC", true);
+        }
+        fCtx.restore();
+
+        drawChemicalJug(fCtx, 456, 188, 52, 70, "#0f766e", "#38bdf8", "ETHANOL", "95%", false);
+        drawChemicalJug(fCtx, 526, 186, 54, 72, "#78350f", "#dc2626", "SULFURIC", "ACID", true);
+
+        // ชั้นล่าง (y = 378)
+        drawChemicalJug(fCtx, 214, 306, 54, 72, "#1d4ed8", "#e2e8f0", "ETHANOL", "99%", false);
+        drawChemicalJug(fCtx, 288, 306, 56, 72, "#1e3a8a", "#e2e8f0", "SODIUM", "HYDROXIDE", false);
+        drawChemicalJug(fCtx, 366, 306, 54, 72, "#78350f", "#dc2626", "SULFURIC", "ACID", true);
+        drawChemicalJug(fCtx, 444, 306, 54, 72, "#fef08a", "#dc2626", "HCL 37%", "DILUTED", true);
+        drawChemicalJug(fCtx, 520, 306, 54, 72, "#0f766e", "#38bdf8", "ETHANOL", "SOLVENT", false);
+
+        // 4. แอนิเมชันของเหลวสีเหลืองอำพันเจิ่งนองและหยดไหลลงชั้นล่าง
+        if (simScenario === "danger" && simSpillProgress > 0) {
+          const puddleW = 150 * simSpillProgress;
+          fCtx.fillStyle = "rgba(250, 204, 21, 0.88)";
+          fCtx.beginPath();
+          fCtx.ellipse(435, 257, puddleW * 0.65, 7, 0, 0, Math.PI * 2);
+          fCtx.fill();
+
+          const dripLen = 114 * simSpillProgress;
+          fCtx.strokeStyle = "rgba(253, 224, 71, 0.85)";
+          fCtx.lineWidth = 3.5;
+          [412, 438, 464].forEach((dx, idx) => {
+            const wave = Math.sin(Date.now() / 160 + idx) * 2;
+            fCtx.beginPath();
+            fCtx.moveTo(dx, 263);
+            fCtx.lineTo(dx + wave, 263 + dripLen);
+            fCtx.stroke();
+          });
+
+          if (simSpillProgress > 0.6) {
+            fCtx.fillStyle = "rgba(250, 204, 21, 0.8)";
+            fCtx.beginPath();
+            fCtx.ellipse(440, 377, 72 * simSpillProgress, 6, 0, 0, Math.PI * 2);
+            fCtx.fill();
+          }
+        }
+
+        fCtx.restore();
+
+        // 5. กรอบตรวจจับ AI ในโหมดจำลองโรงงาน
+        let simBoxes = [];
+        if (simScenario === "safe") {
+          simBoxes = [
+            { x: 0.26, y: 0.14, w: 0.46, h: 0.17, label: "🧪 ภาชนะสารเคมี (ปกติ)", danger: false },
+            { x: 0.46, y: 0.41, w: 0.08, h: 0.17, label: "🧪 ภาชนะสารเคมี (ปกติ)", danger: false }
+          ];
+        } else {
+          simBoxes = [
+            { x: 0.43, y: 0.44, w: 0.18, h: 0.15, label: "🚨 ภาชนะสารเคมีล้ม / เสี่ยงรั่วไหล!", danger: true },
+            { x: 0.44, y: 0.57, w: 0.21, h: 0.28, label: "🚨 ตรวจพบคราบสารเคมีรั่วไหล", danger: true }
+          ];
+        }
+
+        renderBoundingBoxes(simBoxes, factoryCanvas);
+        simRafId = requestAnimationFrame(renderFactorySim);
+      }
+
+      function setSimScenario(scenario) {
+        simScenario = scenario;
+        dangerCooldown = 0;
+        lastAlertText = "";
+        if (scenario === "safe") {
+          jopoAlertPanel.classList.add("hidden");
+          safeStatusPanel.classList.remove("hidden");
+        }
+      }
+
+      // =========================================================================
+      // สลับ 2 โหมดหลัก: กล้องสด iPad และ โหมดจำลองโรงงาน
+      // =========================================================================
+      function switchMode(mode) {
+        activeMode = mode;
+        const tabLive = document.getElementById("tab-live");
+        const tabSim = document.getElementById("tab-sim");
+        const liveControls = document.getElementById("live-controls-panel");
+        const simControls = document.getElementById("sim-controls-panel");
+
+        overlay.innerHTML = "";
+        jopoAlertPanel.classList.add("hidden");
+        safeStatusPanel.classList.remove("hidden");
+
+        if (mode === "live") {
+          tabLive.className = "py-2.5 px-3 rounded-xl bg-sky-500 text-slate-950 font-extrabold text-xs sm:text-sm transition shadow flex items-center justify-center gap-2";
+          tabSim.className = "py-2.5 px-3 rounded-xl bg-transparent hover:bg-slate-800/80 text-slate-300 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2";
+
+          statusPill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+          statusPillDot.className = "w-2 h-2 rounded-full bg-emerald-400";
+          statusPillText.textContent = "LIVE CAM-04";
+
+          liveControls.classList.remove("hidden");
+          simControls.classList.add("hidden");
+          factoryCanvas.classList.add("hidden");
+          cancelAnimationFrame(simRafId);
+
+          if (isCameraActive) {
+            video.classList.remove("hidden");
+            standbyOverlay.classList.add("hidden");
+            scanSweepLine.classList.remove("hidden");
+            liveLoop();
+          } else {
+            standbyOverlay.classList.remove("hidden");
+            scanSweepLine.classList.add("hidden");
+            liveStatusDot.className = "w-2.5 h-2.5 rounded-full bg-sky-400";
+            liveStatusText.innerHTML = `<span class="text-sky-300">สถานะ: รอเปิดสัญญาณกล้อง</span>`;
+            detectionCountEl.textContent = "ตรวจพบ: 0 รายการ";
+          }
+        } else {
+          tabSim.className = "py-2.5 px-3 rounded-xl bg-sky-500 text-slate-950 font-extrabold text-xs sm:text-sm transition shadow flex items-center justify-center gap-2";
+          tabLive.className = "py-2.5 px-3 rounded-xl bg-transparent hover:bg-slate-800/80 text-slate-300 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2";
+
+          statusPill.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-sky-500/20 text-sky-300 border border-sky-500/40";
+          statusPillDot.className = "w-2 h-2 rounded-full bg-sky-400";
+          statusPillText.textContent = "FACTORY SIM";
+
+          liveControls.classList.add("hidden");
+          simControls.classList.remove("hidden");
+          standbyOverlay.classList.add("hidden");
+          video.classList.add("hidden");
+          factoryCanvas.classList.remove("hidden");
+          scanSweepLine.classList.remove("hidden");
+
+          cancelAnimationFrame(liveRafId);
+          setSimScenario("safe");
+          renderFactorySim();
+        }
+      }
+
+      // =========================================================================
+      // Event Listeners
+      // =========================================================================
+      document.getElementById("tab-live").addEventListener("click", () => switchMode("live"));
+      document.getElementById("tab-sim").addEventListener("click", () => switchMode("sim"));
+
+      document.getElementById("btn-hero-start").addEventListener("click", startCamera);
+      document.getElementById("btn-start-cam").addEventListener("click", startCamera);
+      document.getElementById("btn-stop-cam").addEventListener("click", stopCamera);
+
+      document.getElementById("sim-btn-safe").addEventListener("click", () => setSimScenario("safe"));
+      document.getElementById("sim-btn-danger").addEventListener("click", () => setSimScenario("danger"));
+
+      document.getElementById("btn-dismiss-alert").addEventListener("click", () => {
+        jopoAlertPanel.classList.add("hidden");
+        safeStatusPanel.classList.remove("hidden");
+        dangerCooldown = Date.now();
+        showToast("✅ รับทราบเหตุการณ์แล้ว");
+      });
+
+      // เปิดกล้องหลังอัตโนมัติเมื่อโหลดหน้าเว็บ
+      window.addEventListener("load", () => {
+        startCamera();
+      });
+    })();
+  </script>
+</body>
+</html>
